@@ -7,6 +7,7 @@ import io
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 import re
+import os
 
 app = Flask(__name__)
 CORS(app)
@@ -91,49 +92,95 @@ def generate_seo_recommendation(img_data, idx, domain):
     }
 
 def scrape_images(url):
-    """Scrape all images from a given URL"""
+    """Scrape all images from a given URL with improved error handling"""
     try:
+        print(f"[INFO] Analyzing: {url}")
+
         headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Accept-Encoding': 'gzip, deflate',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1'
         }
-        response = requests.get(url, headers=headers, timeout=10)
+
+        response = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
         response.raise_for_status()
+
+        print(f"[INFO] Response: {response.status_code}, Size: {len(response.content)} bytes")
 
         soup = BeautifulSoup(response.content, 'html.parser')
         images = []
         domain = urlparse(url).netloc
 
-        for idx, img in enumerate(soup.find_all('img'), 1):
-            src = img.get('src', '')
+        img_tags = soup.find_all('img')
+        print(f"[INFO] Found {len(img_tags)} img tags")
+
+        valid_images = 0
+        for idx, img in enumerate(img_tags, 1):
+            # Try multiple src attributes (for lazy-loaded images)
+            src = img.get('src', '') or img.get('data-src', '') or img.get('data-lazy-src', '') or img.get('data-original', '')
+
             if not src:
                 continue
 
             # Convert relative URLs to absolute
-            full_url = urljoin(url, src)
+            if src.startswith('//'):
+                full_url = 'https:' + src
+            elif src.startswith('/'):
+                parsed_url = urlparse(url)
+                full_url = f"{parsed_url.scheme}://{parsed_url.netloc}{src}"
+            elif not src.startswith('http'):
+                full_url = urljoin(url, src)
+            else:
+                full_url = src
 
-            # Skip data URLs and very small images
-            if src.startswith('data:') or 'spacer' in src.lower():
+            # Skip data URLs and tracking pixels
+            if src.startswith('data:') or 'spacer' in src.lower() or '1x1' in src.lower():
                 continue
 
             alt_text = img.get('alt', '').strip()
 
             img_data = {
-                'index': idx,
+                'index': valid_images + 1,
                 'src': full_url,
                 'alt': alt_text if alt_text else '(no alt text)',
                 'filename': clean_filename(src)
             }
 
             # Generate SEO recommendation
-            recommendation = generate_seo_recommendation(img_data, idx, domain)
+            recommendation = generate_seo_recommendation(img_data, valid_images + 1, domain)
             img_data.update(recommendation)
 
             images.append(img_data)
+            valid_images += 1
+
+        print(f"[INFO] Valid images: {valid_images}")
+
+        if len(images) == 0:
+            return {
+                'success': False,
+                'error': f'No images found on this page. Found {len(img_tags)} img tags but all were filtered out (data URLs, tracking pixels, etc.). The page may use JavaScript to load images.'
+            }
 
         return {'success': True, 'images': images, 'url': url, 'domain': domain}
 
+    except requests.exceptions.Timeout:
+        print(f"[ERROR] Timeout for {url}")
+        return {'success': False, 'error': 'Request timed out. The website took too long to respond.'}
+
+    except requests.exceptions.ConnectionError:
+        print(f"[ERROR] Connection error for {url}")
+        return {'success': False, 'error': 'Could not connect to the website. Please check the URL.'}
+
+    except requests.exceptions.HTTPError as e:
+        print(f"[ERROR] HTTP error for {url}: {e}")
+        return {'success': False, 'error': f'HTTP Error {e.response.status_code}: The website returned an error.'}
+
     except Exception as e:
-        return {'success': False, 'error': str(e)}
+        print(f"[ERROR] Unexpected error: {str(e)}")
+        return {'success': False, 'error': f'Error: {str(e)}'}
 
 @app.route('/')
 def index():
@@ -217,4 +264,5 @@ def export_excel():
     )
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    port = int(os.environ.get('PORT', 5000))
+    app.run(debug=False, host='0.0.0.0', port=port)
