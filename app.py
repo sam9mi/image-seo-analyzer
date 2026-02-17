@@ -8,6 +8,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 import re
 import os
+from playwright.sync_api import sync_playwright
+import time
 
 app = Flask(__name__)
 CORS(app)
@@ -91,35 +93,40 @@ def generate_seo_recommendation(img_data, idx, domain):
         'priority': priority
     }
 
-def scrape_images(url):
-    """Scrape all images from a given URL with improved error handling"""
+def scrape_images_with_browser(url):
+    """Scrape images using Playwright browser automation"""
     try:
-        print(f"[INFO] Analyzing: {url}")
+        print(f"[INFO] Using browser automation for: {url}")
 
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.5',
-            'Accept-Encoding': 'gzip, deflate',
-            'Connection': 'keep-alive',
-            'Upgrade-Insecure-Requests': '1'
-        }
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
 
-        response = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
-        response.raise_for_status()
+            # Navigate to page and wait for network to be idle
+            page.goto(url, wait_until='networkidle', timeout=30000)
 
-        print(f"[INFO] Response: {response.status_code}, Size: {len(response.content)} bytes")
+            # Wait a bit for lazy-loaded images
+            time.sleep(2)
 
-        soup = BeautifulSoup(response.content, 'html.parser')
+            # Scroll to load lazy images
+            page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+            time.sleep(1)
+
+            # Get HTML content
+            html_content = page.content()
+            browser.close()
+
+        print(f"[INFO] Browser rendered HTML, size: {len(html_content)} bytes")
+
+        soup = BeautifulSoup(html_content, 'html.parser')
         images = []
         domain = urlparse(url).netloc
 
         img_tags = soup.find_all('img')
-        print(f"[INFO] Found {len(img_tags)} img tags")
+        print(f"[INFO] Found {len(img_tags)} img tags after browser render")
 
         valid_images = 0
         for idx, img in enumerate(img_tags, 1):
-            # Try multiple src attributes (for lazy-loaded images)
             src = img.get('src', '') or img.get('data-src', '') or img.get('data-lazy-src', '') or img.get('data-original', '')
 
             if not src:
@@ -149,38 +156,32 @@ def scrape_images(url):
                 'filename': clean_filename(src)
             }
 
-            # Generate SEO recommendation
             recommendation = generate_seo_recommendation(img_data, valid_images + 1, domain)
             img_data.update(recommendation)
 
             images.append(img_data)
             valid_images += 1
 
-        print(f"[INFO] Valid images: {valid_images}")
+        print(f"[INFO] Valid images after browser scrape: {valid_images}")
 
         if len(images) == 0:
             return {
                 'success': False,
-                'error': f'No images found on this page. Found {len(img_tags)} img tags but all were filtered out (data URLs, tracking pixels, etc.). The page may use JavaScript to load images.'
+                'error': 'No images found even with browser automation. The page may not contain any images.'
             }
 
         return {'success': True, 'images': images, 'url': url, 'domain': domain}
 
-    except requests.exceptions.Timeout:
-        print(f"[ERROR] Timeout for {url}")
-        return {'success': False, 'error': 'Request timed out. The website took too long to respond.'}
-
-    except requests.exceptions.ConnectionError:
-        print(f"[ERROR] Connection error for {url}")
-        return {'success': False, 'error': 'Could not connect to the website. Please check the URL.'}
-
-    except requests.exceptions.HTTPError as e:
-        print(f"[ERROR] HTTP error for {url}: {e}")
-        return {'success': False, 'error': f'HTTP Error {e.response.status_code}: The website returned an error.'}
-
     except Exception as e:
-        print(f"[ERROR] Unexpected error: {str(e)}")
-        return {'success': False, 'error': f'Error: {str(e)}'}
+        print(f"[ERROR] Browser automation failed: {str(e)}")
+        return {'success': False, 'error': f'Browser automation error: {str(e)}'}
+
+def scrape_images(url):
+    """Scrape images - uses browser automation for better compatibility"""
+    print(f"[INFO] Analyzing: {url}")
+
+    # Use browser automation directly (more reliable)
+    return scrape_images_with_browser(url)
 
 @app.route('/')
 def index():
